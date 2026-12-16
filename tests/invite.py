@@ -31,10 +31,13 @@ def api(path, body=None):
 
 
 def mails(email, count):
-    """The mails to this address, newest first, as soon as there are `count` (at most 20s)."""
+    """The invitations to this address, newest first, as soon as there are `count` (at most 20s).
+
+    Zitadel also mails "password changed" after an activation; that one does not count."""
     deadline = time.monotonic() + 20
     while True:
-        found = [m for m in fetch(f"{MAILPIT}/api/v1/messages?limit=200")["messages"] if m["To"][0]["Address"] == email]
+        inbox = fetch(f"{MAILPIT}/api/v1/messages?limit=200")["messages"]
+        found = [m for m in inbox if m["To"][0]["Address"] == email and m["Subject"].startswith("Einladung")]
         if len(found) >= count or time.monotonic() > deadline:
             return found
         time.sleep(0.5)
