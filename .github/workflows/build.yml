@@ -42,13 +42,10 @@ jobs:
         with:
           go-version-file: .work/zitadel/go.mod
           cache-dependency-path: .work/zitadel/go.sum
-      - uses: pnpm/action-setup@v4
-        with:
-          package_json_file: .work/zitadel/package.json
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: pnpm install --frozen-lockfile
+      - run: corepack enable && pnpm install --frozen-lockfile
       - name: Unit tests
         run: pnpm nx run @zitadel/api:test-unit
       - name: Integration tests
