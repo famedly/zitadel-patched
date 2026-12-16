@@ -24,14 +24,22 @@ The image is the official one with the binary replaced. It reports upstream's
 version and has no migrations of its own, so switching between the two images
 of the same release is safe in both directions.
 
-CI publishes it to `registry.famedly.net/zitadel-patched/zitadel-patched`.
+## Tests
+
+`tests/invite.sh <image>` clicks through an invitation with a real database and
+mailbox: let the code expire or enter wrong ones, "Resend Code", activate with
+the new code. The official image fails it.
+
+CI runs it on both architectures, together with upstream's unit and integration
+tests of the API. Only when all pass, `main` is published to
+`registry.famedly.net/zitadel-patched/zitadel-patched`.
 
 ## Update Zitadel
 
 Every Zitadel release, security fixes included, has to be built here first.
 
 1. Set `tag` and `commit` in `UPSTREAM`.
-2. Run `scripts/build.sh`. If a patch does not apply, resolve it in
+2. Run `scripts/build.sh` and `tests/invite.sh`. If a patch does not apply, resolve it in
    `.work/zitadel` and finish with `git am --continue`.
 3. Regenerate the patches:
    `git -C .work/zitadel format-patch --zero-commit --no-signature <commit>..HEAD -o "$PWD/patches"`

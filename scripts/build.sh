@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds famedly/zitadel-patched:<upstream tag>-<this repo's short sha>.
 #
-#   scripts/build.sh            fetch, patch, test, compile and build the image;
+#   scripts/build.sh            fetch, patch, compile and build the image;
 #                               prints the image tag (logs go to stderr)
 #   scripts/build.sh prepare    only fetch upstream and apply the patches
 #
