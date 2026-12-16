@@ -1,0 +1,19 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:best-practices",
+    ":configMigration",
+    ":dependencyDashboard",
+    ":enableVulnerabilityAlerts",
+    ":semanticCommits",
+    "helpers:pinGitHubActionDigests",
+    "schedule:nonOfficeHours"
+  ],
+  "timezone": "Europe/Berlin",
+  "semanticCommitType": "chore",
+  "labels": [
+    "dependencies",
+    "renovate"
+  ],
+  "rebaseWhen": "behind-base-branch"
+}
