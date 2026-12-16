@@ -1,0 +1,234 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: cicada0007 <101625652+cicada0007@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 13:46:48 +0100
+Subject: [PATCH 1/2] fix(command): allow resending an invite code after it was
+ invalidated by failed checks
+
+A failed check on an expired code, or three wrong codes, removed the invite
+code from the write model. ResendInviteCode requires an existing code, so
+"Resend Code" in the login sent nothing.
+
+Backport of https://github.com/zitadel/zitadel/pull/13099, closes
+https://github.com/zitadel/zitadel/issues/12945.
+
+Signed-off-by: cicada0007 <101625652+cicada0007@users.noreply.github.com>
+---
+ internal/command/user_v2_invite.go       |   3 +-
+ internal/command/user_v2_invite_model.go |   9 ++
+ internal/command/user_v2_invite_test.go  | 146 +++++++++++++++++++++++
+ 3 files changed, 157 insertions(+), 1 deletion(-)
+
+diff --git a/internal/command/user_v2_invite.go b/internal/command/user_v2_invite.go
+index c1fff07de..872f5e273 100644
+--- a/internal/command/user_v2_invite.go
++++ b/internal/command/user_v2_invite.go
+@@ -62,7 +62,8 @@ func (c *Commands) sendInviteCode(ctx context.Context, invite *CreateUserInvite,
+ 	if !wm.CreationAllowed() {
+ 		return nil, nil, zerrors.ThrowPreconditionFailed(nil, "COMMAND-EF34g", "Errors.User.AlreadyInitialised")
+ 	}
+-	if requireExisting && (wm.InviteCode == nil || wm.CodeReturned) {
++	// an invite code that was invalidated by failed verification attempts can still be resent
++	if requireExisting && ((wm.InviteCode == nil && !wm.InviteCodeInvalidated) || wm.CodeReturned) {
+ 		return nil, nil, zerrors.ThrowPreconditionFailed(nil, "COMMAND-Wr3gq", "Errors.User.Code.NotFound")
+ 	}
+ 	code, err := c.newUserInviteCode(ctx, c.eventstore.Filter, c.userEncryption) //nolint
+diff --git a/internal/command/user_v2_invite_model.go b/internal/command/user_v2_invite_model.go
+index 6681d1fea..29da76701 100644
+--- a/internal/command/user_v2_invite_model.go
++++ b/internal/command/user_v2_invite_model.go
+@@ -16,6 +16,10 @@ type UserV2InviteWriteModel struct {
+ 	InviteCodeCreationDate  time.Time
+ 	InviteCodeExpiry        time.Duration
+ 	InviteCheckFailureCount uint8
++	// InviteCodeInvalidated is set when an emailed invite code was invalidated by failed
++	// verification attempts (wrong code three times, or an expired code).
++	// The invite itself still exists, so it can be resent.
++	InviteCodeInvalidated bool
+ 
+ 	ApplicationName string
+ 	AuthRequestID   string
+@@ -129,8 +133,11 @@ func (wm *UserV2InviteWriteModel) Reduce() error {
+ 			if wm.InviteCheckFailureCount >= 3 || crypto.IsCodeExpired(wm.InviteCodeCreationDate, wm.InviteCodeExpiry) { //TODO: make failure count comparison with wm.InviteCheckFailureCount configurable?
+ 				// invalidate the invite code after attempting to verify an expired code, or a wrong code three or more times
+ 				// so that a new invite code can be created for this user
++				// keep the flag if further checks fail after the code was already invalidated
++				invalidated := wm.InviteCodeInvalidated || (wm.InviteCode != nil && !wm.CodeReturned)
+ 				wm.EmptyInviteCode()
+ 				wm.CodeReturned = false
++				wm.InviteCodeInvalidated = invalidated
+ 			}
+ 		case *user.HumanEmailVerifiedEvent:
+ 			wm.EmailVerified = true
+@@ -174,6 +181,7 @@ func (wm *UserV2InviteWriteModel) SetInviteCode(code *crypto.CryptoValue, expiry
+ 	wm.InviteCodeExpiry = expiry
+ 	wm.InviteCodeCreationDate = creationDate
+ 	wm.InviteCheckFailureCount = 0
++	wm.InviteCodeInvalidated = false
+ }
+ 
+ func (wm *UserV2InviteWriteModel) EmptyInviteCode() {
+@@ -181,6 +189,7 @@ func (wm *UserV2InviteWriteModel) EmptyInviteCode() {
+ 	wm.InviteCodeExpiry = 0
+ 	wm.InviteCodeCreationDate = time.Time{}
+ 	wm.InviteCheckFailureCount = 0
++	wm.InviteCodeInvalidated = false
+ }
+ func (wm *UserV2InviteWriteModel) Query() *eventstore.SearchQueryBuilder {
+ 	query := eventstore.NewSearchQueryBuilder(eventstore.ColumnsEvent).
+diff --git a/internal/command/user_v2_invite_test.go b/internal/command/user_v2_invite_test.go
+index 0de2abce9..f335e8c84 100644
+--- a/internal/command/user_v2_invite_test.go
++++ b/internal/command/user_v2_invite_test.go
+@@ -1098,6 +1098,152 @@ func TestCommands_ResendInviteCode(t *testing.T) {
+ 				},
+ 			},
+ 		},
++		{
++			"resend after code invalidated by failed checks ok",
++			fields{
++				eventstore: expectEventstore(
++					expectFilter(
++						eventFromEventPusher(
++							user.NewHumanAddedEvent(context.Background(),
++								&user.NewAggregate("userID", "org1").Aggregate,
++								"username", "firstName",
++								"lastName",
++								"nickName",
++								"displayName",
++								language.Afrikaans,
++								domain.GenderUnspecified,
++								"email",
++								false,
++							),
++						),
++						eventFromEventPusher(
++							user.NewHumanInviteCodeAddedEvent(context.Background(),
++								&user.NewAggregate("userID", "org1").Aggregate,
++								&crypto.CryptoValue{
++									CryptoType: crypto.TypeEncryption,
++									Algorithm:  "enc",
++									KeyID:      "id",
++									Crypted:    []byte("code"),
++								},
++								time.Hour,
++								"",
++								false,
++								"",
++								"authRequestID",
++							),
++						),
++						eventFromEventPusher(user.NewHumanInviteCheckFailedEvent(context.Background(), &user.NewAggregate("userID", "org1").Aggregate)),
++						eventFromEventPusher(user.NewHumanInviteCheckFailedEvent(context.Background(), &user.NewAggregate("userID", "org1").Aggregate)),
++						eventFromEventPusher(user.NewHumanInviteCheckFailedEvent(context.Background(), &user.NewAggregate("userID", "org1").Aggregate)),
++					),
++					expectPush(
++						eventFromEventPusher(
++							user.NewHumanInviteCodeAddedEvent(context.Background(),
++								&user.NewAggregate("userID", "org1").Aggregate,
++								&crypto.CryptoValue{
++									CryptoType: crypto.TypeEncryption,
++									Algorithm:  "enc",
++									KeyID:      "id",
++									Crypted:    []byte("code"),
++								},
++								time.Hour,
++								"",
++								false,
++								"",
++								"authRequestID",
++							),
++						),
++					),
++				),
++				checkPermission:             newMockPermissionCheckAllowed(),
++				newEncryptedCodeWithDefault: mockEncryptedCodeWithDefault("code", time.Hour),
++				defaultSecretGenerators:     &SecretGenerators{},
++			},
++			args{
++				ctx:    context.Background(),
++				userID: "userID",
++			},
++			want{
++				details: &domain.ObjectDetails{
++					ResourceOwner: "org1",
++					ID:            "userID",
++				},
++			},
++		},
++		{
++			"resend after code invalidated and further failed checks ok",
++			fields{
++				eventstore: expectEventstore(
++					expectFilter(
++						eventFromEventPusher(
++							user.NewHumanAddedEvent(context.Background(),
++								&user.NewAggregate("userID", "org1").Aggregate,
++								"username", "firstName",
++								"lastName",
++								"nickName",
++								"displayName",
++								language.Afrikaans,
++								domain.GenderUnspecified,
++								"email",
++								false,
++							),
++						),
++						eventFromEventPusher(
++							user.NewHumanInviteCodeAddedEvent(context.Background(),
++								&user.NewAggregate("userID", "org1").Aggregate,
++								&crypto.CryptoValue{
++									CryptoType: crypto.TypeEncryption,
++									Algorithm:  "enc",
++									KeyID:      "id",
++									Crypted:    []byte("code"),
++								},
++								time.Hour,
++								"",
++								false,
++								"",
++								"authRequestID",
++							),
++						),
++						eventFromEventPusher(user.NewHumanInviteCheckFailedEvent(context.Background(), &user.NewAggregate("userID", "org1").Aggregate)),
++						eventFromEventPusher(user.NewHumanInviteCheckFailedEvent(context.Background(), &user.NewAggregate("userID", "org1").Aggregate)),
++						eventFromEventPusher(user.NewHumanInviteCheckFailedEvent(context.Background(), &user.NewAggregate("userID", "org1").Aggregate)),
++						eventFromEventPusher(user.NewHumanInviteCheckFailedEvent(context.Background(), &user.NewAggregate("userID", "org1").Aggregate)),
++						eventFromEventPusher(user.NewHumanInviteCheckFailedEvent(context.Background(), &user.NewAggregate("userID", "org1").Aggregate)),
++					),
++					expectPush(
++						eventFromEventPusher(
++							user.NewHumanInviteCodeAddedEvent(context.Background(),
++								&user.NewAggregate("userID", "org1").Aggregate,
++								&crypto.CryptoValue{
++									CryptoType: crypto.TypeEncryption,
++									Algorithm:  "enc",
++									KeyID:      "id",
++									Crypted:    []byte("code"),
++								},
++								time.Hour,
++								"",
++								false,
++								"",
++								"authRequestID",
++							),
++						),
++					),
++				),
++				checkPermission:             newMockPermissionCheckAllowed(),
++				newEncryptedCodeWithDefault: mockEncryptedCodeWithDefault("code", time.Hour),
++				defaultSecretGenerators:     &SecretGenerators{},
++			},
++			args{
++				ctx:    context.Background(),
++				userID: "userID",
++			},
++			want{
++				details: &domain.ObjectDetails{
++					ResourceOwner: "org1",
++					ID:            "userID",
++				},
++			},
++		},
+ 		{
+ 			"return ok, with same user requests code",
+ 			fields{

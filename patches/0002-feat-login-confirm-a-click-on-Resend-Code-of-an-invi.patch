@@ -1,0 +1,388 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Niklas Zender <n.zender@famedly.com>
+Date: Wed, 16 Dec 2026 13:46:49 +0100
+Subject: [PATCH 2/2] feat(login): confirm a click on "Resend Code" of an
+ invitation
+
+The login v1 hides every error of a resend to not leak information, and a
+successful one also rendered the same page again: the button seemed dead. It
+now answers with the same neutral sentence in both cases.
+---
+ internal/api/ui/login/invite_user_handler.go        | 13 ++++++++-----
+ internal/api/ui/login/renderer.go                   |  2 +-
+ internal/api/ui/login/static/i18n/ar.yaml           |  1 +
+ internal/api/ui/login/static/i18n/bg.yaml           |  1 +
+ internal/api/ui/login/static/i18n/cs.yaml           |  1 +
+ internal/api/ui/login/static/i18n/de.yaml           |  1 +
+ internal/api/ui/login/static/i18n/en.yaml           |  1 +
+ internal/api/ui/login/static/i18n/es.yaml           |  1 +
+ internal/api/ui/login/static/i18n/fr.yaml           |  1 +
+ internal/api/ui/login/static/i18n/hu.yaml           |  1 +
+ internal/api/ui/login/static/i18n/id.yaml           |  1 +
+ internal/api/ui/login/static/i18n/it.yaml           |  1 +
+ internal/api/ui/login/static/i18n/ja.yaml           |  1 +
+ internal/api/ui/login/static/i18n/ko.yaml           |  1 +
+ internal/api/ui/login/static/i18n/mk.yaml           |  1 +
+ internal/api/ui/login/static/i18n/nl.yaml           |  1 +
+ internal/api/ui/login/static/i18n/pl.yaml           |  1 +
+ internal/api/ui/login/static/i18n/pt.yaml           |  1 +
+ internal/api/ui/login/static/i18n/ro.yaml           |  1 +
+ internal/api/ui/login/static/i18n/ru.yaml           |  1 +
+ internal/api/ui/login/static/i18n/sv.yaml           |  1 +
+ internal/api/ui/login/static/i18n/tr.yaml           |  1 +
+ internal/api/ui/login/static/i18n/uk.yaml           |  1 +
+ internal/api/ui/login/static/i18n/zh.yaml           |  1 +
+ .../api/ui/login/static/templates/invite_user.html  |  2 ++
+ 25 files changed, 33 insertions(+), 6 deletions(-)
+
+diff --git a/internal/api/ui/login/invite_user_handler.go b/internal/api/ui/login/invite_user_handler.go
+index 62af04e26..4673b4520 100644
+--- a/internal/api/ui/login/invite_user_handler.go
++++ b/internal/api/ui/login/invite_user_handler.go
+@@ -42,6 +42,7 @@ type inviteUserData struct {
+ 	HasLowercase string
+ 	HasNumber    string
+ 	HasSymbol    string
++	Resent       bool
+ }
+ 
+ func InviteUserLink(origin, userID, loginName, code, orgID string, authRequestID string) string {
+@@ -70,7 +71,7 @@ func (l *Login) handleInviteUser(w http.ResponseWriter, r *http.Request) {
+ 	orgID := r.FormValue(queryOrgID)
+ 	code := r.FormValue(queryInviteUserCode)
+ 	loginName := r.FormValue(queryInviteUserLoginName)
+-	l.renderInviteUser(w, r, authReq, userID, orgID, loginName, code, nil)
++	l.renderInviteUser(w, r, authReq, userID, orgID, loginName, code, false, nil)
+ }
+ 
+ func (l *Login) handleInviteUserCheck(w http.ResponseWriter, r *http.Request) {
+@@ -91,7 +92,7 @@ func (l *Login) handleInviteUserCheck(w http.ResponseWriter, r *http.Request) {
+ func (l *Login) checkUserInviteCode(w http.ResponseWriter, r *http.Request, authReq *domain.AuthRequest, data *inviteUserFormData) {
+ 	if data.Password != data.PasswordConfirm {
+ 		err := zerrors.ThrowInvalidArgument(nil, "VIEW-KJS3h", "Errors.User.Password.ConfirmationWrong")
+-		l.renderInviteUser(w, r, authReq, data.UserID, data.OrgID, data.LoginName, data.Code, err)
++		l.renderInviteUser(w, r, authReq, data.UserID, data.OrgID, data.LoginName, data.Code, false, err)
+ 		return
+ 	}
+ 	userOrgID := ""
+@@ -102,7 +103,7 @@ func (l *Login) checkUserInviteCode(w http.ResponseWriter, r *http.Request, auth
+ 	_, err := l.command.VerifyInviteCodeSetPassword(setUserContext(r.Context(), data.UserID, userOrgID), data.UserID, data.Code, data.Password, userAgentID)
+ 	if err != nil {
+ 		logging.WithFields("instanceID", authz.GetInstance(r.Context()).InstanceID(), "userID", data.UserID).WithError(err).Warn("error verifying initial code")
+-		l.renderInviteUser(w, r, authReq, data.UserID, data.OrgID, data.LoginName, "", zerrors.ThrowInvalidArgument(nil, "LOGIN-sjk2o", "Errors.User.Code.Invalid"))
++		l.renderInviteUser(w, r, authReq, data.UserID, data.OrgID, data.LoginName, "", false, zerrors.ThrowInvalidArgument(nil, "LOGIN-sjk2o", "Errors.User.Code.Invalid"))
+ 		return
+ 	}
+ 	if authReq == nil {
+@@ -123,10 +124,11 @@ func (l *Login) resendUserInvite(w http.ResponseWriter, r *http.Request, authReq
+ 		logging.WithFields("instanceID", authz.GetInstance(r.Context()).InstanceID(), "userID", userID).WithError(err).Warn("error requesting invite code")
+ 		err = nil // we ignore errors on resend to not leak information
+ 	}
+-	l.renderInviteUser(w, r, authReq, userID, orgID, loginName, "", err)
++	// shown whether or not a code was sent, to not leak information
++	l.renderInviteUser(w, r, authReq, userID, orgID, loginName, "", err == nil, err)
+ }
+ 
+-func (l *Login) renderInviteUser(w http.ResponseWriter, r *http.Request, authReq *domain.AuthRequest, userID, orgID, loginName string, code string, err error) {
++func (l *Login) renderInviteUser(w http.ResponseWriter, r *http.Request, authReq *domain.AuthRequest, userID, orgID, loginName string, code string, resent bool, err error) {
+ 	if authReq != nil {
+ 		userID = authReq.UserID
+ 		orgID = authReq.UserOrgID
+@@ -138,6 +140,7 @@ func (l *Login) renderInviteUser(w http.ResponseWriter, r *http.Request, authReq
+ 		profileData: l.getProfileData(authReq),
+ 		UserID:      userID,
+ 		Code:        code,
++		Resent:      resent,
+ 	}
+ 	// if the user clicked on the link in the mail, we need to make sure the loginName is rendered
+ 	if authReq == nil {
+diff --git a/internal/api/ui/login/renderer.go b/internal/api/ui/login/renderer.go
+index 147fc045f..47b910248 100644
+--- a/internal/api/ui/login/renderer.go
++++ b/internal/api/ui/login/renderer.go
+@@ -333,7 +333,7 @@ func (l *Login) chooseNextStep(w http.ResponseWriter, r *http.Request, authReq *
+ 	case *domain.ProjectRequiredStep:
+ 		l.renderInternalError(w, r, authReq, zerrors.ThrowPreconditionFailed(nil, "APP-m92d", "Errors.User.ProjectRequired"))
+ 	case *domain.VerifyInviteStep:
+-		l.renderInviteUser(w, r, authReq, "", "", "", "", nil)
++		l.renderInviteUser(w, r, authReq, "", "", "", "", false, nil)
+ 	default:
+ 		l.renderInternalError(w, r, authReq, zerrors.ThrowInternal(nil, "APP-ds3QF", "step no possible"))
+ 	}
+diff --git a/internal/api/ui/login/static/i18n/ar.yaml b/internal/api/ui/login/static/i18n/ar.yaml
+index 0feb01b08..74c26dbbe 100644
+--- a/internal/api/ui/login/static/i18n/ar.yaml
++++ b/internal/api/ui/login/static/i18n/ar.yaml
+@@ -94,6 +94,7 @@ InviteUser:
+   NewPasswordConfirm: تأكيد كلمة المرور
+   NextButtonText: التالي
+   ResendButtonText: إعادة إرسال الرمز
++  ResentText: إذا كانت دعوتك لا تزال مفتوحة، فقد أرسلنا إليك رسالة بريد إلكتروني جديدة.
+ 
+ InitMFAPrompt:
+   Title: إعداد المصادقة الثنائية
+diff --git a/internal/api/ui/login/static/i18n/bg.yaml b/internal/api/ui/login/static/i18n/bg.yaml
+index 344884147..c2721e86f 100644
+--- a/internal/api/ui/login/static/i18n/bg.yaml
++++ b/internal/api/ui/login/static/i18n/bg.yaml
+@@ -89,6 +89,7 @@ InviteUser:
+   NewPasswordConfirm: Потвърди парола
+   NextButtonText: Напред
+   ResendButtonText: Изпрати отново код
++  ResentText: Ако поканата ви все още е активна, ви изпратихме нов имейл.
+ InitMFAPrompt:
+   Title: 2-факторна настройка
+   Description: >-
+diff --git a/internal/api/ui/login/static/i18n/cs.yaml b/internal/api/ui/login/static/i18n/cs.yaml
+index fabe54006..bcef4840e 100644
+--- a/internal/api/ui/login/static/i18n/cs.yaml
++++ b/internal/api/ui/login/static/i18n/cs.yaml
+@@ -94,6 +94,7 @@ InviteUser:
+   NewPasswordConfirm: Potvrďte heslo
+   NextButtonText: Další
+   ResendButtonText: Odeslat kód znovu
++  ResentText: Pokud je vaše pozvánka stále otevřená, poslali jsme vám nový e-mail.
+ 
+ InitMFAPrompt:
+   Title: Nastavení 2-faktorové autentizace
+diff --git a/internal/api/ui/login/static/i18n/de.yaml b/internal/api/ui/login/static/i18n/de.yaml
+index a0b50d981..11254604e 100644
+--- a/internal/api/ui/login/static/i18n/de.yaml
++++ b/internal/api/ui/login/static/i18n/de.yaml
+@@ -94,6 +94,7 @@ InviteUser:
+   NewPasswordConfirm: Passwort bestätigen
+   NextButtonText: Weiter
+   ResendButtonText: Code erneut senden
++  ResentText: Falls deine Einladung noch offen ist, haben wir dir eine neue E-Mail geschickt.
+ 
+ InitMFAPrompt:
+   Title: Zweitfaktor hinzufügen
+diff --git a/internal/api/ui/login/static/i18n/en.yaml b/internal/api/ui/login/static/i18n/en.yaml
+index a75fac45b..50324a2d0 100644
+--- a/internal/api/ui/login/static/i18n/en.yaml
++++ b/internal/api/ui/login/static/i18n/en.yaml
+@@ -94,6 +94,7 @@ InviteUser:
+   NewPasswordConfirm: Confirm Password
+   NextButtonText: Next
+   ResendButtonText: Resend Code
++  ResentText: If your invitation is still open, we have sent you a new e-mail.
+ 
+ InitMFAPrompt:
+   Title: 2-Factor Setup
+diff --git a/internal/api/ui/login/static/i18n/es.yaml b/internal/api/ui/login/static/i18n/es.yaml
+index 9c77e8cb9..ade943533 100644
+--- a/internal/api/ui/login/static/i18n/es.yaml
++++ b/internal/api/ui/login/static/i18n/es.yaml
+@@ -94,6 +94,7 @@ InviteUser:
+   NewPasswordConfirm: Confirmar contraseña
+   NextButtonText: siguiente
+   ResendButtonText: reenviar código
++  ResentText: Si tu invitación sigue abierta, te hemos enviado un nuevo correo electrónico.
+ 
+ InitMFAPrompt:
+   Title: Configuración de doble factor
+diff --git a/internal/api/ui/login/static/i18n/fr.yaml b/internal/api/ui/login/static/i18n/fr.yaml
+index 037af1b45..0b160c7a8 100644
+--- a/internal/api/ui/login/static/i18n/fr.yaml
++++ b/internal/api/ui/login/static/i18n/fr.yaml
+@@ -94,6 +94,7 @@ InviteUser:
+   NewPasswordConfirm: Confirmer le mot de passe
+   NextButtonText: Suivant
+   ResendButtonText: Renvoyer le code
++  ResentText: Si votre invitation est toujours ouverte, nous vous avons envoyé un nouvel e-mail.
+ 
+ InitMFAPrompt:
+   Title: Configuration authentification à 2 facteurs
+diff --git a/internal/api/ui/login/static/i18n/hu.yaml b/internal/api/ui/login/static/i18n/hu.yaml
+index bf91a3b7f..1336853a2 100644
+--- a/internal/api/ui/login/static/i18n/hu.yaml
++++ b/internal/api/ui/login/static/i18n/hu.yaml
+@@ -84,6 +84,7 @@ InviteUser:
+   NewPasswordConfirm: Jelszó megerősítése
+   NextButtonText: Következő
+   ResendButtonText: Kód újraküldése
++  ResentText: Ha a meghívásod még nyitott, új e-mailt küldtünk neked.
+ InitMFAPrompt:
+   Title: 2-faktoros beállítás
+   Description: A 2-faktoros hitelesítés további biztonságot nyújt a felhasználói fiókodhoz. Ez biztosítja, hogy csak te férhetsz hozzá a fiókodhoz.
+diff --git a/internal/api/ui/login/static/i18n/id.yaml b/internal/api/ui/login/static/i18n/id.yaml
+index 811e5e5a1..47af04cc1 100644
+--- a/internal/api/ui/login/static/i18n/id.yaml
++++ b/internal/api/ui/login/static/i18n/id.yaml
+@@ -84,6 +84,7 @@ InviteUser:
+   NewPasswordConfirm: Konfirmasi Kata Sandi
+   NextButtonText: Selanjutnya
+   ResendButtonText: Kirim Ulang Kode
++  ResentText: Jika undangan Anda masih terbuka, kami telah mengirimkan email baru kepada Anda.
+ InitMFAPrompt:
+   Title: Pengaturan 2 Faktor
+   Description: Otentikasi 2 faktor memberi Anda keamanan tambahan untuk akun pengguna Anda. 
+diff --git a/internal/api/ui/login/static/i18n/it.yaml b/internal/api/ui/login/static/i18n/it.yaml
+index 862ad8a81..e50b83421 100644
+--- a/internal/api/ui/login/static/i18n/it.yaml
++++ b/internal/api/ui/login/static/i18n/it.yaml
+@@ -94,6 +94,7 @@ InviteUser:
+   NewPasswordConfirm: Conferma password
+   NextButtonText: Avanti
+   ResendButtonText: Reinvia codice
++  ResentText: Se il tuo invito è ancora aperto, ti abbiamo inviato una nuova e-mail.
+ 
+ InitMFAPrompt:
+   Title: Impostazione a 2 fattori
+diff --git a/internal/api/ui/login/static/i18n/ja.yaml b/internal/api/ui/login/static/i18n/ja.yaml
+index a96f37580..65407c574 100644
+--- a/internal/api/ui/login/static/i18n/ja.yaml
++++ b/internal/api/ui/login/static/i18n/ja.yaml
+@@ -94,6 +94,7 @@ InviteUser:
+   NewPasswordConfirm: パスワードの確認
+   NextButtonText: 次へ
+   ResendButtonText: コードを再送信
++  ResentText: 招待がまだ有効な場合は、新しいメールを送信しました。
+ 
+ InitMFAPrompt:
+   Title: 二要素認証のセットアップ
+diff --git a/internal/api/ui/login/static/i18n/ko.yaml b/internal/api/ui/login/static/i18n/ko.yaml
+index 76367e18b..1f0edceab 100644
+--- a/internal/api/ui/login/static/i18n/ko.yaml
++++ b/internal/api/ui/login/static/i18n/ko.yaml
+@@ -94,6 +94,7 @@ InviteUser:
+   NewPasswordConfirm: 비밀번호 확인
+   NextButtonText: 다음
+   ResendButtonText: 코드 재전송
++  ResentText: 초대가 아직 유효하다면 새 이메일을 보내드렸습니다.
+ 
+ InitMFAPrompt:
+   Title: 2단계 인증 설정
+diff --git a/internal/api/ui/login/static/i18n/mk.yaml b/internal/api/ui/login/static/i18n/mk.yaml
+index 7891beab3..355ffda16 100644
+--- a/internal/api/ui/login/static/i18n/mk.yaml
++++ b/internal/api/ui/login/static/i18n/mk.yaml
+@@ -94,6 +94,7 @@ InviteUser:
+   NewPasswordConfirm: Потврди лозинка
+   NextButtonText: Следно
+   ResendButtonText: Повторно испрати код
++  ResentText: Ако вашата покана е сè уште отворена, ви испративме нова е-пошта.
+ 
+ InitMFAPrompt:
+   Title: Подесување на 2-факторска автентикација
+diff --git a/internal/api/ui/login/static/i18n/nl.yaml b/internal/api/ui/login/static/i18n/nl.yaml
+index c2dd76095..b4acea720 100644
+--- a/internal/api/ui/login/static/i18n/nl.yaml
++++ b/internal/api/ui/login/static/i18n/nl.yaml
+@@ -94,6 +94,7 @@ InviteUser:
+   NewPasswordConfirm: Wachtwoord bevestigen
+   NextButtonText: Volgende
+   ResendButtonText: Code opnieuw verzenden
++  ResentText: Als je uitnodiging nog openstaat, hebben we je een nieuwe e-mail gestuurd.
+ 
+ InitMFAPrompt:
+   Title: 2-Factor Setup
+diff --git a/internal/api/ui/login/static/i18n/pl.yaml b/internal/api/ui/login/static/i18n/pl.yaml
+index aa00083b6..2811951ba 100644
+--- a/internal/api/ui/login/static/i18n/pl.yaml
++++ b/internal/api/ui/login/static/i18n/pl.yaml
+@@ -94,6 +94,7 @@ InviteUser:
+   NewPasswordConfirm: Potwierdź hasło
+   NextButtonText: Dalej
+   ResendButtonText: Wyślij ponownie kod
++  ResentText: Jeśli Twoje zaproszenie jest nadal otwarte, wysłaliśmy Ci nową wiadomość e-mail.
+ 
+ InitMFAPrompt:
+   Title: Konfiguracja 2-etapowego uwierzytelniania
+diff --git a/internal/api/ui/login/static/i18n/pt.yaml b/internal/api/ui/login/static/i18n/pt.yaml
+index bc87e6109..eec94bacc 100644
+--- a/internal/api/ui/login/static/i18n/pt.yaml
++++ b/internal/api/ui/login/static/i18n/pt.yaml
+@@ -94,6 +94,7 @@ InviteUser:
+   NewPasswordConfirm: Confirmar senha
+   NextButtonText: Próximo
+   ResendButtonText: Reenviar código
++  ResentText: Se o seu convite ainda estiver aberto, enviamos-lhe um novo e-mail.
+ 
+ InitMFAPrompt:
+   Title: Configuração de 2 fatores
+diff --git a/internal/api/ui/login/static/i18n/ro.yaml b/internal/api/ui/login/static/i18n/ro.yaml
+index 66a6a8a9a..2e1a6cfb1 100644
+--- a/internal/api/ui/login/static/i18n/ro.yaml
++++ b/internal/api/ui/login/static/i18n/ro.yaml
+@@ -94,6 +94,7 @@ InviteUser:
+   NewPasswordConfirm: Confirmă parola
+   NextButtonText: Următorul
+   ResendButtonText: Retrimite codul
++  ResentText: Dacă invitația ta este încă deschisă, ți-am trimis un nou e-mail.
+ 
+ InitMFAPrompt:
+   Title: Configurare 2-Factori
+diff --git a/internal/api/ui/login/static/i18n/ru.yaml b/internal/api/ui/login/static/i18n/ru.yaml
+index f85d720e8..8220bda1d 100644
+--- a/internal/api/ui/login/static/i18n/ru.yaml
++++ b/internal/api/ui/login/static/i18n/ru.yaml
+@@ -94,6 +94,7 @@ InviteUser:
+   NewPasswordConfirm: Повторите пароль
+   NextButtonText: Продолжить
+   ResendButtonText: Отправить код ещё раз
++  ResentText: Если ваше приглашение ещё открыто, мы отправили вам новое письмо.
+ 
+ InitMFAPrompt:
+   Title: Установка двухфакторной аутентификации
+diff --git a/internal/api/ui/login/static/i18n/sv.yaml b/internal/api/ui/login/static/i18n/sv.yaml
+index 58d2ccf65..44a909d53 100644
+--- a/internal/api/ui/login/static/i18n/sv.yaml
++++ b/internal/api/ui/login/static/i18n/sv.yaml
+@@ -94,6 +94,7 @@ InviteUser:
+   NewPasswordConfirm: Bekräfta lösenord
+   NextButtonText: Nästa
+   ResendButtonText: Skicka koden igen
++  ResentText: Om din inbjudan fortfarande är öppen har vi skickat ett nytt e-postmeddelande till dig.
+ 
+ InitMFAPrompt:
+   Title: tvåfaktorinställningar
+diff --git a/internal/api/ui/login/static/i18n/tr.yaml b/internal/api/ui/login/static/i18n/tr.yaml
+index 19c0c21c0..689ba6253 100644
+--- a/internal/api/ui/login/static/i18n/tr.yaml
++++ b/internal/api/ui/login/static/i18n/tr.yaml
+@@ -94,6 +94,7 @@ InviteUser:
+   NewPasswordConfirm: Şifreyi Onayla
+   NextButtonText: İleri
+   ResendButtonText: Kodu Tekrar Gönder
++  ResentText: Davetiniz hâlâ açıksa size yeni bir e-posta gönderdik.
+ 
+ InitMFAPrompt:
+   Title: 2-Faktör Kurulumu
+diff --git a/internal/api/ui/login/static/i18n/uk.yaml b/internal/api/ui/login/static/i18n/uk.yaml
+index b33603cc7..8140a9241 100644
+--- a/internal/api/ui/login/static/i18n/uk.yaml
++++ b/internal/api/ui/login/static/i18n/uk.yaml
+@@ -94,6 +94,7 @@ InviteUser:
+   NewPasswordConfirm: Підтвердити пароль
+   NextButtonText: Далі
+   ResendButtonText: Надіслати код повторно
++  ResentText: Якщо ваше запрошення ще відкрите, ми надіслали вам новий лист.
+ 
+ InitMFAPrompt:
+   Title: Налаштування 2-факторної автентифікації
+diff --git a/internal/api/ui/login/static/i18n/zh.yaml b/internal/api/ui/login/static/i18n/zh.yaml
+index 2906afb4e..ba5b6f9a6 100644
+--- a/internal/api/ui/login/static/i18n/zh.yaml
++++ b/internal/api/ui/login/static/i18n/zh.yaml
+@@ -94,6 +94,7 @@ InviteUser:
+   NewPasswordConfirm: 确认密码
+   NextButtonText: 下一步
+   ResendButtonText: 重新发送代码
++  ResentText: 如果您的邀请仍然有效，我们已向您发送了一封新邮件。
+ 
+ InitMFAPrompt:
+   Title: 两步验证设置
+diff --git a/internal/api/ui/login/static/templates/invite_user.html b/internal/api/ui/login/static/templates/invite_user.html
+index 70baaa81e..7228aba21 100644
+--- a/internal/api/ui/login/static/templates/invite_user.html
++++ b/internal/api/ui/login/static/templates/invite_user.html
+@@ -41,6 +41,8 @@
+ 
+     {{ template "error-message" .}}
+ 
++    {{if .Resent}}<p role="status">{{t "InviteUser.ResentText"}}</p>{{end}}
++
+     <div class="lgn-actions lgn-reverse-order">
+         <!-- position element in header -->
+         <a class="lgn-icon-button lgn-left-action" href="{{ loginUrl }}">

@@ -1,0 +1,104 @@
+name: build
+
+# Runs upstream's unit and integration tests on the patched source, and builds
+# the image and runs the invitation flow against it on a native runner per
+# architecture. When all of it passes, a push to main publishes the image as
+# registry.famedly.net/zitadel-patched/zitadel-patched:<upstream tag>-<short sha>.
+# Pull requests publish nothing. The login is the job's GitHub OIDC token.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  IMAGE: registry.famedly.net/zitadel-patched/zitadel-patched
+
+jobs:
+  # What upstream's CI runs for a change to the API. The console and Login V2
+  # are not patched, so their tests are left out.
+  test:
+    # Upstream uses 16 cores; on 4 its integration tests run into their timeouts.
+    runs-on: ubuntu-latest-8core
+    timeout-minutes: 180
+    env:
+      NX_DAEMON: "false"
+      NX_NO_CLOUD: "true"
+    defaults:
+      run:
+        working-directory: .work/zitadel
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch and patch upstream
+        working-directory: .
+        run: scripts/build.sh prepare
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: .work/zitadel/go.mod
+          cache-dependency-path: .work/zitadel/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: corepack enable && pnpm install --frozen-lockfile
+      - name: Unit tests
+        run: pnpm nx run @zitadel/api:test-unit
+      - name: Integration tests
+        run: pnpm nx run @zitadel/api:test-integration
+
+  image:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          tag=$(scripts/build.sh)
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+      - name: Invitation flow
+        run: tests/invite.sh "$TAG"
+      - name: Push
+        if: github.event_name == 'push'
+        run: |
+          token=$(curl -fsSG -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            --data-urlencode "audience=https://registry.famedly.net" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -r .value)
+          printf '%s' "$token" | docker login registry.famedly.net -u __jwt --password-stdin
+          docker tag "$TAG" "$IMAGE:$GITHUB_SHA-${{ matrix.arch }}"
+          docker push "$IMAGE:$GITHUB_SHA-${{ matrix.arch }}"
+
+  publish:
+    needs: [test, image]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag the multi-arch image
+        run: |
+          . ./UPSTREAM
+          token=$(curl -fsSG -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            --data-urlencode "audience=https://registry.famedly.net" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -r .value)
+          printf '%s' "$token" | docker login registry.famedly.net -u __jwt --password-stdin
+          target="$IMAGE:$tag-$(git rev-parse --short HEAD)"
+          docker buildx imagetools create -t "$target" "$IMAGE:$GITHUB_SHA-amd64" "$IMAGE:$GITHUB_SHA-arm64"
+          echo "Pushed \`$target\`" >> "$GITHUB_STEP_SUMMARY"
